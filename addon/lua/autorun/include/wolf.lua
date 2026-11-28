@@ -1,324 +1,300 @@
 AddCSLuaFile()
 
-pk_pills.packStart("Foxymations","Foxymations","icon/foxy_mations.png") --the icon of the pill PACK (would be inside material folder, then another folder named icon)
+local CAMERA_NET = "hns_bigbadwolf_jumpcam"
 
-pk_pills.register("pill_bigbadwolf",{ -- to give the PILL ITSELF an icon go into the same materials folder but instead of using the ICON folder put it inside a "pills" folder, and name it the same as your pill_
+local ATTACK_RADIUS = 200
+local ATTACK_ORIGIN = Vector(0, 0, 50)
+local VICTIM_OFFSET = 40
+local KILL_DELAY = 4.8 -- casa com a sequência "kill" do modelo (~4,9 s)
+local BLOOD_TIMES = { 2.2, 2.5, 3 }
+local BLOOD_EFFECTS = { "bloodspray", "BloodImpact", "BloodSplash" }
 
-    printName="The Big Bad Wolf",
-	
-    model="models/dark/wolf/bigbadwolf.mdl", -- the same name as at the top of the qc just with models/ attatched
-	
-	modelScale="50",
-	
-    anims={
-        default={
-            idle="idle",
-			run="run",
-            walk="walk",
-			attack="kill",
-			jumpscare="kill",
-            crouch="crouchidle",
-            crouch_walk="crouchwalk",
-            dead="dead",
-            speed="speed",
-            twerk="twerk",
-            BurntAlive="BurntAlive",
-        },
-    },
-	
-    moveSpeed={
-        walk=36,
-        run=560,
-        ducked=100,
-    },
-	
-    sounds={
-		jumpscare=pk_pills.helpers.makeList("dark/wolf/kill#.mp3", 3),
-        rclick="dark/wolf/path.wav",
-    },
-	
+-- Sem agarrar através de paredes do mapa. Testa o centro e os olhos da vítima
+-- para não falhar quando só parte do corpo está coberta.
+local function CanReach(ply, victim)
+    local trace = { start = ply:EyePos(), mask = MASK_SOLID_BRUSHONLY }
 
-    type="ply",
+    trace.endpos = victim:WorldSpaceCenter()
+    if not util.TraceLine(trace).Hit then return true end
 
-    camera={
-        dist=120
-    },
-	
-    jumpPower=0,
-	
-    health=250000,
-	
-	movePoseMode="xy",
-		aim={
-		xPose="aim_yaw",
-		yPose="aim_pitch",
-		nocrosshair = true
-	},
-	
-	canAim=function(ply,ent)
-		return ent.active
-	end,
-	
-    --Left Click Attack Function
-	attack={
-         mode = 'trigger',
-    func = function(ply, ent)
-        local entity = nil
-local targetOrigin = ent:LocalToWorld(Vector(0, 0, 50))
-if SherlockHNS then
-    entity = SherlockHNS.FindVictim(ply, targetOrigin, 200)
-else
-    for k, v in pairs(ents.FindInSphere(ent:LocalToWorld(Vector(0, 0, 50)), 200)) do
-                if v:IsPlayer() or v:IsNextBot() or v:IsNPC() then
-                    if v == ent or v == ply then continue end
-                    if (v:IsPlayer() and v:Team() ~= TEAM_SPECTATOR) or (v:IsNPC() or v:IsNextBot()) and v:Health() > 0 then
-                        entity = v
-                        break
-                    end
-                end
-            end
+    trace.endpos = victim:EyePos()
+    return not util.TraceLine(trace).Hit
 end
 
-if SherlockHNS and IsValid(entity) and entity:IsPlayer() then
-            return pk_pills.playHNSJumpscare(ply, ent, entity, 4.8, {
-                camera = "PILLSJUMPCAM",
-                offset = 40,
-                animation = "jumpscare",
-                sound = "jumpscare",
-            })
-        end
+local function SpawnBlood(ply, ent)
+    if not (IsValid(ply) and IsValid(ent)) then return end
+    local puppet = ent:GetPuppet()
+    if not IsValid(puppet) then return end
 
-        if IsValid(entity) then
-            local pill = ent:GetPuppet()
+    local data = EffectData()
+    data:SetOrigin(ply:GetPos() + puppet:GetForward() * VICTIM_OFFSET + Vector(0, 0, 80))
+    data:SetNormal(ent:GetAngles():Forward())
+    data:SetMagnitude(3)
+    data:SetScale(15)
+    data:SetColor(0)
+    data:SetFlags(3)
 
-            -- Handling players
-            if entity:IsPlayer() then
-                entity:Freeze(true)
-                entity:AddFlags(FL_NOTARGET)
-                entity:DrawViewModel(false)
-                entity:SetActiveWeapon(nil)
+    for _, name in ipairs(BLOOD_EFFECTS) do
+        util.Effect(name, data)
+    end
+end
 
-                -- Start the jump scare camera effect
-                net.Start('PILLSJUMPCAM')
-                net.WriteEntity(pill)
-                net.WriteBool(true)
-                net.Send(entity)
-            else
-                -- Disable NPC's future thinking to simulate freezing them
-                entity:NextThink(CurTime() + 1e9) 
+-- ===== Sherlock HnS =====
+-- Alvo, travas, revalidação e morte ficam por conta da Kill API.
+-- Não retorna false ao errar: o cooldown de erro do killer (CdOnMiss) é
+-- iniciado pela Abilities API só quando o uso não é cancelado.
+local function HNSAttack(ply, ent)
+    if not IsValid(ent) then return false end
+
+    local victim = SherlockHNS.FindVictim(ply, ent:LocalToWorld(ATTACK_ORIGIN), ATTACK_RADIUS, {
+        filter = function(v) return CanReach(ply, v) end,
+    })
+    if not IsValid(victim) then return end
+
+    local startedAt = CurTime()
+
+    return pk_pills.playHNSJumpscare(ply, ent, victim, KILL_DELAY, {
+        camera = CAMERA_NET,
+        offset = VICTIM_OFFSET,
+        animation = "jumpscare",
+        sound = "jumpscare",
+        onStart = function()
+            local prefix = "bigbadwolf_blood_" .. ent:EntIndex() .. "_"
+
+            for i, delay in ipairs(BLOOD_TIMES) do
+                timer.Create(prefix .. i, delay, 1, function() SpawnBlood(ply, ent) end)
             end
 
-            -- Move the entity into position relative to the pill
-            entity:SetPos(pill:GetPos() + pill:GetForward() * 40)
-
-            ply:Freeze(true)
-
-            -- Play the animation and sound for the entity performing the attack
-            ent:PillAnim('jumpscare')
-            ent:PillSound('jumpscare')
-
-            entity:TakeDamage(1, ply)
-
-
-            timer.Simple(2.2, function()
-                entity:TakeDamage(1, ply)
-
-                local offset = ply:GetRight() * math.Rand(0, 0) +
-                pill:GetForward() * math.Rand(40, 40) +
-		        ply:GetUp() * math.Rand(80, 80)
-                
-                local effectdata = EffectData()
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("bloodspray", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodImpact", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodSplash", effectdata)
-            end)
-
-             timer.Simple(2.5, function()
-                entity:TakeDamage(1, ply)
-
-                local offset = ply:GetRight() * math.Rand(0, 0) +
-                pill:GetForward() * math.Rand(40, 40) +
-		        ply:GetUp() * math.Rand(80, 80)
-                
-                local effectdata = EffectData()
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("bloodspray", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodImpact", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodSplash", effectdata)
-            end)
-
-            timer.Simple(3, function()
-                entity:TakeDamage(1, ply)
-
-                local offset = ply:GetRight() * math.Rand(0, 0) +
-                pill:GetForward() * math.Rand(40, 40) +
-		        ply:GetUp() * math.Rand(80, 80)
-                
-                local effectdata = EffectData()
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("bloodspray", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodImpact", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodSplash", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodSplash", effectdata)
-                effectdata:SetOrigin(ply:GetPos() + offset)
-                effectdata:SetNormal(ent:GetAngles():Forward())
-                effectdata:SetMagnitude(3)
-                effectdata:SetScale(15)
-                effectdata:SetColor(0)
-                effectdata:SetFlags(3)
-                util.Effect("BloodSplash", effectdata)
-            end)
-
-            -- Timer to handle the next steps after the animation
-            timer.Simple(4.8, function()
-                if not IsValid(entity) or not IsValid(ent) then return end
-                -- Handling Players
-                if entity:IsPlayer() then
-                    local finalRagdoll = ents.Create("prop_ragdoll")
-                    finalRagdoll:SetModel(entity:GetModel())
-                    finalRagdoll:SetPos(entity:GetPos())
-                    finalRagdoll:SetAngles(entity:GetAngles())
-                    finalRagdoll:Spawn()
-                    timer.Simple(5, function()
-                        finalRagdoll:Remove()
-                    end)
-
-                    -- Set ragdoll physics
-                    for i = 0, entity:GetBoneCount() - 1 do
-                        local phys = finalRagdoll:GetPhysicsObjectNum(i)
-                        if IsValid(phys) then
-                            local pos, ang = entity:GetBonePosition(i)
-                            phys:SetPos(pos)
-                            phys:SetAngles(ang)
-                            phys:Wake()
-                        end
-                    end   
+            return function()
+                for i = 1, #BLOOD_TIMES do
+                    timer.Remove(prefix .. i)
                 end
+            end
+        end,
+        onEnd = function()
+            -- Terminou antes da hora (rodada acabou, force field etc.):
+            -- interrompe a animação (devolve a velocidade) e o som.
+            if CurTime() - startedAt >= KILL_DELAY - 0.1 or not IsValid(ent) then return end
+            if ent.anim == "jumpscare" then ent.anim = nil end
 
-                -- Freeze and reset player settings
-                ply:Freeze(false)
+            for _, snd in ipairs(ent.formTable.sounds.jumpscare) do
+                ent:StopSound(snd)
+            end
+        end,
+    })
+end
 
-                -- Kill the player or damage the NPC
-                if entity:IsPlayer() then
-                    entity:TakeDamage(999999, ply)
-                    net.Start('PILLSJUMPCAM')
-                    net.WriteEntity(pill)
-                    net.WriteBool(false)
-                    net.Send(entity)
-                    entity:RemoveFlags(FL_NOTARGET)
-                    entity:Freeze(false)
-                    entity:DrawViewModel(true)
-                else
-                    entity:NextThink(CurTime()) 
-                    entity:TakeDamage(1e9, ply)
-                end
-            end)
+-- ===== Sandbox / NPCs (fora do Sherlock HnS) =====
+local function FindSandboxVictim(ply, ent)
+    local center = ent:LocalToWorld(ATTACK_ORIGIN)
+    local best, bestDist
+
+    for _, v in ipairs(ents.FindInSphere(center, ATTACK_RADIUS)) do
+        if v ~= ent and v ~= ply and not v.bigBadWolfGrabbed then
+            local valid
+            if v:IsPlayer() then
+                valid = v:Alive() and v:Team() ~= TEAM_SPECTATOR
+            else
+                valid = (v:IsNPC() or v:IsNextBot()) and v:Health() > 0
+            end
+
+            if valid and CanReach(ply, v) then
+                local dist = v:GetPos():DistToSqr(center)
+                if not bestDist or dist < bestDist then best, bestDist = v, dist end
+            end
+        end
+    end
+
+    return best
+end
+
+local function SetCamera(victim, puppet, enabled)
+    net.Start(CAMERA_NET)
+    net.WriteEntity(IsValid(puppet) and puppet or NULL)
+    net.WriteBool(enabled)
+    net.Send(victim)
+end
+
+local function SpawnSandboxRagdoll(victim)
+    local ragdoll = ents.Create("prop_ragdoll")
+    if not IsValid(ragdoll) then return end
+
+    ragdoll:SetModel(victim:GetModel())
+    ragdoll:SetPos(victim:GetPos())
+    ragdoll:SetAngles(victim:GetAngles())
+    ragdoll:Spawn()
+
+    for i = 0, ragdoll:GetPhysicsObjectCount() - 1 do
+        local phys = ragdoll:GetPhysicsObjectNum(i)
+        -- objeto físico e osso têm índices diferentes
+        local matrix = victim:GetBoneMatrix(ragdoll:TranslatePhysBoneToBone(i))
+
+        if IsValid(phys) and matrix then
+            phys:SetPos(matrix:GetTranslation())
+            phys:SetAngles(matrix:GetAngles())
+            phys:Wake()
+        end
+    end
+
+    SafeRemoveEntityDelayed(ragdoll, 5)
+end
+
+local function SandboxAttack(ply, ent)
+    if ent.bigBadWolfAttacking then return end
+
+    local victim = FindSandboxVictim(ply, ent)
+    local puppet = ent:GetPuppet()
+    if not (IsValid(victim) and IsValid(puppet)) then return end
+
+    local isPlayer = victim:IsPlayer()
+    local id = "bigbadwolf_grab_" .. ent:EntIndex()
+    local timers = {}
+    local done = false
+
+    ent.bigBadWolfAttacking = true
+    victim.bigBadWolfGrabbed = true
+
+    -- Único ponto de limpeza: fim normal, vítima ou lobo removido/morto.
+    local function Finish(kill)
+        if done then return end
+        done = true
+
+        for _, name in ipairs(timers) do timer.Remove(name) end
+
+        if IsValid(ent) then
+            ent.bigBadWolfAttacking = nil
+            ent:RemoveCallOnRemove(id)
+        end
+        if IsValid(ply) then ply:Freeze(false) end
+        if not IsValid(victim) then return end
+
+        victim.bigBadWolfGrabbed = nil
+
+        if isPlayer then
+            SetCamera(victim, puppet, false)
+            victim:RemoveFlags(FL_NOTARGET)
+            victim:Freeze(false)
+            victim:DrawViewModel(true)
         else
-            -- No valid target, perform normal attack animation
+            victim:NextThink(CurTime())
         end
 
-        timer.Simple(3, function()
-            ply.OnHold = false
-        end)
-    end,
-    },
-	
-    --Right Click Attack Function
-	attack2={
-        mode = "trigger",
-        func = function(ply, ent)
-
-    end,
-},
-    
-
-noragdoll=true,
-	
-	-- R click function
-    reload = function(ply, ent)
-        ent:PillAnim("speed",true)
-    end,
-	
-    
-    flashlight=function(ply,ent)
-        
-    end,
-	
-	-- Jump Attack Spacebar Function 
-    jump=function(ply,ent)
-        
+        if kill and IsValid(ply) then
+            if isPlayer and victim:Alive() then SpawnSandboxRagdoll(victim) end
+            victim:TakeDamage(isPlayer and 999999 or 1e9, ply)
+        end
     end
+
+    local function After(delay, fn)
+        local name = id .. "_" .. (#timers + 1)
+        timers[#timers + 1] = name
+
+        timer.Create(name, delay, 1, function()
+            if IsValid(ply) and IsValid(ent) and IsValid(victim) then
+                fn()
+            else
+                Finish(false)
+            end
+        end)
+    end
+
+    ent:CallOnRemove(id, function() Finish(false) end)
+
+    if isPlayer then
+        victim:Freeze(true)
+        victim:AddFlags(FL_NOTARGET)
+        victim:DrawViewModel(false)
+        victim:SetActiveWeapon(NULL)
+        SetCamera(victim, puppet, true)
+    else
+        -- congela o NPC adiando o próximo Think
+        victim:NextThink(CurTime() + 1e9)
+    end
+
+    victim:SetPos(puppet:GetPos() + puppet:GetForward() * VICTIM_OFFSET)
+    ply:Freeze(true)
+    ent:PillAnim("jumpscare")
+    ent:PillSound("jumpscare")
+    victim:TakeDamage(1, ply)
+
+    for _, delay in ipairs(BLOOD_TIMES) do
+        After(delay, function()
+            victim:TakeDamage(1, ply)
+            SpawnBlood(ply, ent)
+        end)
+    end
+
+    After(KILL_DELAY, function() Finish(true) end)
+end
+
+pk_pills.packStart("Foxymations", "Foxymations", "icon/foxy_mations.png")
+
+-- Ícone da pill: materials/pills/pill_bigbadwolf.png
+pk_pills.register("pill_bigbadwolf", {
+    printName = "The Big Bad Wolf",
+    type = "ply",
+
+    model = "models/dark/wolf/bigbadwolf.mdl",
+    modelScale = 50,
+
+    anims = {
+        default = {
+            idle = "idle",
+            walk = "walk",
+            run = "run",
+            crouch = "crouchidle",
+            crouch_walk = "crouchwalk",
+            attack = "kill",
+            jumpscare = "kill",
+            speed = "speed",
+            dead = "dead",
+            twerk = "twerk",
+            BurntAlive = "BurntAlive",
+        },
+    },
+
+    -- Manter "xy": as sequências não têm dados de movimento e, sem isso,
+    -- o pill base acelera o playback para o limite (12x).
+    movePoseMode = "xy",
+    aim = {
+        xPose = "aim_yaw",
+        yPose = "aim_pitch",
+        nocrosshair = true,
+    },
+
+    moveSpeed = {
+        walk = 36,
+        run = 560,
+        ducked = 100,
+    },
+    jumpPower = 0,
+    health = 250000,
+    camera = { dist = 120 },
+    noragdoll = true,
+
+    -- Silencia o passo padrão; os passos do lobo vêm dos eventos do modelo
+    -- (soundscripts em wolf_animsound.lua).
+    muteSteps = true,
+
+    sounds = {
+        jumpscare = pk_pills.helpers.makeList("dark/wolf/kill#.mp3", 3),
+    },
+
+    -- Controles de Sandbox. No HnS são trocados por hnsAbilities.
+    attack = {
+        mode = "trigger",
+        func = SandboxAttack,
+    },
+    reload = function(ply, ent)
+        ent:PillAnim("speed", true)
+    end,
 }, function(form)
-    -- The legacy damage branches are for Sandbox and NPCs.
+    -- Override manual: a auditoria não enxerga o KillWithDelay dentro do
+    -- pk_pills.playHNSJumpscare.
     form.hnsKillAPI = true
     form.hnsAbilities = {
-        { id = "attack", name = "Ataque", key = IN_ATTACK, OnUse = form.attack.func },
-        { id = "run", name = "Animação de corrida", key = IN_RELOAD, OnUse = form.reload },
+        { id = "attack", name = "Ataque",              key = IN_ATTACK, OnUse = HNSAttack },
+        { id = "run",    name = "Animação de corrida", key = IN_RELOAD, OnUse = form.reload },
     }
-    form.attack, form.attack2, form.reload = nil, nil, nil
+    form.attack, form.reload = nil, nil
 end)
-
-
-hook.Add( "PlayerFootstep", "bigbadwolfStepFix", function( ply, pos, foot, sound, volume, rf )
-	if ply.pk_pill_ent and ply.pk_pill_ent.formTable and ply.pk_pill_ent.formTable.name and ply.pk_pill_ent.formTable.name == "pill_bigbadwolf" then
-        return true
-    end
-end )
