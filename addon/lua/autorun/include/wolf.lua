@@ -232,6 +232,7 @@ pk_pills.packStart("Foxymations", "Foxymations", "icon/foxy_mations.png")
 -- Ícone da pill: materials/pills/pill_bigbadwolf.png
 pk_pills.register("pill_bigbadwolf", {
     printName = "The Big Bad Wolf",
+    hnsHitbox = {}, -- Hitbox API: caixa = hull da pill (tiros redirecionados)
     type = "ply",
 
     model = "models/dark/wolf/bigbadwolf.mdl",
